@@ -1,0 +1,67 @@
+#include "platform/native_host_window.h"
+// bf2mc - ReXGlue Recompiled Project
+//
+// Customize your app by overriding virtual hooks from rex::ReXApp.
+//
+// Graphics: no GPU emulation plugin. The runtime runs in detached mode (no SDK graphics backend)
+// and the game's Direct3D calls are served by the native D3D11 renderer in src/native_gpu/.
+// Audio: no APU model either. XMA is decoded at the API level (src/native_audio/: kernel XMA*
+// exports + FFmpeg) and the XAudio render driver is our own (SDL3 output).
+
+#pragma once
+
+#include <rex/rex_app.h>
+
+#include "native_audio/audio_system.h"
+#include "native_gpu/native_gpu.h"
+#include "pc_game_info.h"
+
+class Bf2mcApp : public rex::ReXApp {
+ public:
+  using rex::ReXApp::ReXApp;
+
+  static std::unique_ptr<rex::ui::WindowedApp> Create(
+      rex::ui::WindowedAppContext& ctx) {
+    return std::unique_ptr<Bf2mcApp>(new Bf2mcApp(ctx, "bf2mc",
+        PPCImageConfig));
+  }
+
+ protected:
+  void OnPreSetup(rex::RuntimeConfig& config) override {
+    // In-game PC settings (F1): window size/mode from bf2mc-pc.ini.
+    pcs::PreferPerformanceCores();
+    pcs::Configure(PcGameInfo());
+    config.graphics = nullptr;
+    config.gpu_plugin.clear();
+    config.audio_factory = [](rex::runtime::FunctionDispatcher* dispatcher)
+        -> std::unique_ptr<rex::system::IAudioSystem> {
+      return std::make_unique<bf2audio::NativeAudioSystem>(dispatcher);
+    };
+  }
+
+  void OnConfigureLogging(rex::LogConfig& config) override {
+    // Avoid synchronous file flushes on routine [info] lines mid-gameplay; warnings/errors still
+    // flush immediately and periodic background flushes keep live logs current.
+    if (config.flush_level < spdlog::level::warn) config.flush_level = spdlog::level::warn;
+    if (config.flush_interval.count() == 0) config.flush_interval = std::chrono::seconds(2);
+    // EA's archive loader probes loose developer-override paths via NtCreateFile before reading
+    // Data1.viv, spamming hundreds of [krnl] warnings during loads and level scripts.
+    const char* krnl_warn = std::getenv("BF2_KRNL_WARNINGS");
+    if (!(krnl_warn && *krnl_warn && *krnl_warn != '0')) {
+      config.category_levels.try_emplace("krnl", spdlog::level::err);
+    }
+  }
+
+  void OnPostSetup() override { bf2n::NativeGpuInstallMmio(); }
+
+  void OnPreLaunchModule() override {
+    bf2n::NativeGpuSetWindow(window() ? native_host::WindowHandle(window()) : nullptr);
+  }
+
+  // void OnPostInitLogging() override {}
+  // void OnLoadXexImage(std::string& xex_image) override {}
+  // void OnPostLoadXexImage() override {}
+  // void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {}
+  // void OnShutdown() override {}
+  // void OnConfigurePaths(rex::PathConfig& paths) override {}
+};
